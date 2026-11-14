@@ -4,9 +4,13 @@ services:
     pull_policy: daily
     tty: true
     stdin_open: true
+    # precisa ser > STOP_SERVER_ANNOUNCE_DELAY (300s) + STOP_DURATION
+    stop_grace_period: 6m
     ports:
       - "25565:25565"
     env_file: .env
     volumes:
       # attach the relative directory 'data' to the container's /data path
       - ./data:/data
+      - ./public/:/public
+      - ./scripts/:/scripts:ro
