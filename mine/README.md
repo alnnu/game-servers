@@ -156,6 +156,10 @@ Gera um datapack de *worldgen* antes da criação do mundo que:
 | `LOBBY_SAFEZONE_ATIVO` | `true` | Ativa a Safe Zone circular no lobby (sem dano, sem fome, sem mobs hostis e modo aventura para não-admins). |
 | `LOBBY_SAFEZONE_RADIUS` | *(automático)* | Raio da Safe Zone a partir do centro (padrão: raio da construção + 1). |
 | `LOBBY_ADMINS` | *(vazio)* | Nicks extras liberados para quebrar/colocar blocos na Safe Zone (além de `OPS`, `ops.json` e `/tag <nick> add lobby_admin`). |
+| `LOBBY_SAFEZONE_MSG_ATIVO` | `true` | Ativa/desativa avisos (chat + título + som) ao entrar/sair da Safe Zone. |
+| `LOBBY_SAFEZONE_PREFIX` / `COLOR_PREFIX` | `Safe Zone` / `aqua` | Prefixo `[Safe Zone]` no chat. |
+| `LOBBY_SAFEZONE_ENTRAR_*` | `Safe Zone` / `Você está protegido nesta área` | Título, subtítulo, chat, cores e som ao entrar na Safe Zone (não sobrescreve o título de boas-vindas na 1ª entrada nem o aviso de fechamento). |
+| `LOBBY_SAFEZONE_SAIR_*` | `Zona Livre` / `Cuidado! Dano e monstros ativos` | Título, subtítulo, chat, cores e som ao sair da Safe Zone. |
 
 ## Variáveis da imagem ajustadas ★
 

@@ -44,6 +44,27 @@ LOBBY_SAFEZONE_RADIUS="${LOBBY_SAFEZONE_RADIUS:-}"
 LOBBY_ADMINS="${LOBBY_ADMINS:-}"
 OPS="${OPS:-}"
 
+# Mensagens de entrada/saída da Safe Zone (mesmo estilo de boas-vindas)
+LOBBY_SAFEZONE_MSG_ATIVO="${LOBBY_SAFEZONE_MSG_ATIVO:-true}"
+LOBBY_SAFEZONE_PREFIX="${LOBBY_SAFEZONE_PREFIX:-Safe Zone}"
+LOBBY_SAFEZONE_COLOR_PREFIX="${LOBBY_SAFEZONE_COLOR_PREFIX:-aqua}"
+LOBBY_SAFEZONE_ENTRAR_TITULO="${LOBBY_SAFEZONE_ENTRAR_TITULO:-Safe Zone}"
+LOBBY_SAFEZONE_ENTRAR_SUBTITULO="${LOBBY_SAFEZONE_ENTRAR_SUBTITULO:-Você está protegido nesta área}"
+LOBBY_SAFEZONE_ENTRAR_MSG="${LOBBY_SAFEZONE_ENTRAR_MSG:-Você entrou na Safe Zone!}"
+LOBBY_SAFEZONE_COLOR_ENTRAR_TITULO="${LOBBY_SAFEZONE_COLOR_ENTRAR_TITULO:-green}"
+LOBBY_SAFEZONE_COLOR_ENTRAR_SUBTITULO="${LOBBY_SAFEZONE_COLOR_ENTRAR_SUBTITULO:-aqua}"
+LOBBY_SAFEZONE_COLOR_ENTRAR_MSG="${LOBBY_SAFEZONE_COLOR_ENTRAR_MSG:-green}"
+LOBBY_SAFEZONE_SOUND_ENTRAR="${LOBBY_SAFEZONE_SOUND_ENTRAR:-minecraft:block.note_block.chime}"
+LOBBY_SAFEZONE_SAIR_TITULO="${LOBBY_SAFEZONE_SAIR_TITULO:-Zona Livre}"
+LOBBY_SAFEZONE_SAIR_SUBTITULO="${LOBBY_SAFEZONE_SAIR_SUBTITULO:-Cuidado! Dano e monstros ativos}"
+LOBBY_SAFEZONE_SAIR_MSG="${LOBBY_SAFEZONE_SAIR_MSG:-Você saiu da Safe Zone!}"
+LOBBY_SAFEZONE_COLOR_SAIR_TITULO="${LOBBY_SAFEZONE_COLOR_SAIR_TITULO:-red}"
+LOBBY_SAFEZONE_COLOR_SAIR_SUBTITULO="${LOBBY_SAFEZONE_COLOR_SAIR_SUBTITULO:-yellow}"
+LOBBY_SAFEZONE_COLOR_SAIR_MSG="${LOBBY_SAFEZONE_COLOR_SAIR_MSG:-gold}"
+LOBBY_SAFEZONE_SOUND_SAIR="${LOBBY_SAFEZONE_SOUND_SAIR:-minecraft:block.note_block.bass}"
+
+esc_json() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+
 DATAPACK_DIR="${WORLD_DIR}/datapacks/${NS}"
 LEGACY_DIR="${WORLD_DIR}/datapacks/${NS}_pack"
 
@@ -72,6 +93,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 DF_NS_DIR="${TMP_DIR}/data/${NS}/worldgen/density_function"
 DF_MC_DIR="${TMP_DIR}/data/minecraft/worldgen/density_function/overworld"
 FN_DIR="${TMP_DIR}/data/${NS}/function"
+PRED_DIR="${TMP_DIR}/data/${NS}/predicate"
 MC_FN_TAGS="${TMP_DIR}/data/minecraft/tags/function"
 MC_BIOME_TAGS="${TMP_DIR}/data/minecraft/tags/worldgen/biome"
 ENTITY_TAGS="${TMP_DIR}/data/${NS}/tags/entity_type"
@@ -85,6 +107,7 @@ mkdir -p \
   "${TMP_DIR}/data/${NS}/worldgen/structure" \
   "${TMP_DIR}/data/${NS}/worldgen/structure_set" \
   "${FN_DIR}" \
+  "${PRED_DIR}" \
   "${MC_FN_TAGS}" \
   "${MC_BIOME_TAGS}" \
   "${ENTITY_TAGS}"
@@ -1036,21 +1059,84 @@ team leave @s
 tag @s remove lobby_in_team
 EOF
 
+cat > "${PRED_DIR}/needs_food.json" <<'EOF'
+{
+  "type": "minecraft:entity_properties",
+  "entity": "this",
+  "predicate": {
+    "minecraft:type_specific/player": {
+      "food": {
+        "level": {
+          "max": 19
+        },
+        "saturation": {
+          "max": 1.0
+        }
+      }
+    }
+  }
+}
+EOF
+
 cat > "${FN_DIR}/safezone_at_center.mcfunction" <<EOF
 tag @a[distance=..${SAFE_R}] add lobby_in_zone
 effect give @a[distance=..${SAFE_R}] minecraft:resistance 2 4 true
 effect give @a[distance=..${SAFE_R}] minecraft:fire_resistance 2 0 true
 effect give @a[distance=..${SAFE_R}] minecraft:water_breathing 2 0 true
-effect give @a[distance=..${SAFE_R}] minecraft:saturation 2 0 true
+effect give @a[distance=..${SAFE_R},predicate=${NS}:needs_food] minecraft:saturation 1 0 true
 execute as @a[distance=..${SAFE_R},team=] run function ${NS}:team_enter
 execute as @a[distance=..${SAFE_R},gamemode=survival,tag=!lobby_admin] run function ${NS}:protect_enter
 execute as @e[type=#${NS}:hostile_mobs,distance=..${SAFE_R}] run tp @s ~ -1000 ~
 EOF
 
+SZ_PREFIX=$(esc_json "$LOBBY_SAFEZONE_PREFIX")
+SZ_ENTRAR_T=$(esc_json "$LOBBY_SAFEZONE_ENTRAR_TITULO")
+SZ_ENTRAR_S=$(esc_json "$LOBBY_SAFEZONE_ENTRAR_SUBTITULO")
+SZ_ENTRAR_M=$(esc_json "$LOBBY_SAFEZONE_ENTRAR_MSG")
+SZ_SAIR_T=$(esc_json "$LOBBY_SAFEZONE_SAIR_TITULO")
+SZ_SAIR_S=$(esc_json "$LOBBY_SAFEZONE_SAIR_SUBTITULO")
+SZ_SAIR_M=$(esc_json "$LOBBY_SAFEZONE_SAIR_MSG")
+
+SZ_CHAT_PREFIX="{\"text\":\"[\",\"color\":\"dark_gray\"},{\"text\":\"${SZ_PREFIX}\",\"color\":\"${LOBBY_SAFEZONE_COLOR_PREFIX}\",\"bold\":true},{\"text\":\"] \",\"color\":\"dark_gray\"}"
+
+if [ "${LOBBY_SAFEZONE_MSG_ATIVO,,}" = "true" ]; then
+  cat > "${FN_DIR}/zone_enter.mcfunction" <<EOF
+execute unless score #fechando aviso matches 1 run tellraw @s [${SZ_CHAT_PREFIX},{"text":"${SZ_ENTRAR_M}","color":"${LOBBY_SAFEZONE_COLOR_ENTRAR_MSG}"}]
+execute unless score #fechando aviso matches 1 if entity @s[tag=lobby_seen_once] run title @s times 5 40 10
+execute unless score #fechando aviso matches 1 if entity @s[tag=lobby_seen_once] run title @s subtitle {"text":"${SZ_ENTRAR_S}","color":"${LOBBY_SAFEZONE_COLOR_ENTRAR_SUBTITULO}"}
+execute unless score #fechando aviso matches 1 if entity @s[tag=lobby_seen_once] run title @s title {"text":"${SZ_ENTRAR_T}","color":"${LOBBY_SAFEZONE_COLOR_ENTRAR_TITULO}","bold":true}
+execute unless score #fechando aviso matches 1 if entity @s[tag=lobby_seen_once] run playsound ${LOBBY_SAFEZONE_SOUND_ENTRAR} master @s ~ ~ ~ 0.8 1.2
+tag @s add lobby_was_in_zone
+tag @s add lobby_seen_once
+EOF
+
+  cat > "${FN_DIR}/zone_leave.mcfunction" <<EOF
+execute unless score #fechando aviso matches 1 run tellraw @s [${SZ_CHAT_PREFIX},{"text":"${SZ_SAIR_M}","color":"${LOBBY_SAFEZONE_COLOR_SAIR_MSG}"}]
+execute unless score #fechando aviso matches 1 run title @s times 5 40 10
+execute unless score #fechando aviso matches 1 run title @s subtitle {"text":"${SZ_SAIR_S}","color":"${LOBBY_SAFEZONE_COLOR_SAIR_SUBTITULO}"}
+execute unless score #fechando aviso matches 1 run title @s title {"text":"${SZ_SAIR_T}","color":"${LOBBY_SAFEZONE_COLOR_SAIR_TITULO}","bold":true}
+execute unless score #fechando aviso matches 1 run playsound ${LOBBY_SAFEZONE_SOUND_SAIR} master @s ~ ~ ~ 0.8 0.9
+tag @s remove lobby_was_in_zone
+tag @s add lobby_seen_once
+EOF
+else
+  cat > "${FN_DIR}/zone_enter.mcfunction" <<'EOF'
+tag @s add lobby_was_in_zone
+tag @s add lobby_seen_once
+EOF
+
+  cat > "${FN_DIR}/zone_leave.mcfunction" <<'EOF'
+tag @s remove lobby_was_in_zone
+tag @s add lobby_seen_once
+EOF
+fi
+
 cat > "${FN_DIR}/safezone_tick.mcfunction" <<EOF
 function ${NS}:sync_admins
 tag @a[tag=lobby_in_zone] remove lobby_in_zone
 execute in minecraft:overworld as @e[type=minecraft:marker,tag=lobby_center,limit=1] at @s run function ${NS}:safezone_at_center
+execute as @a[tag=lobby_in_zone,tag=!lobby_was_in_zone] at @s run function ${NS}:zone_enter
+execute as @a[tag=lobby_was_in_zone,tag=!lobby_in_zone] at @s run function ${NS}:zone_leave
 execute as @a[tag=lobby_was_survival,tag=!lobby_in_zone] run function ${NS}:protect_leave
 execute as @a[tag=lobby_was_survival,tag=lobby_admin] run function ${NS}:protect_leave
 execute as @a[tag=lobby_in_team,tag=!lobby_in_zone] run function ${NS}:team_leave
@@ -1058,6 +1144,7 @@ EOF
 
 cat > "${FN_DIR}/load.mcfunction" <<EOF
 scoreboard objectives add lobby_sys dummy
+scoreboard objectives add aviso dummy
 scoreboard players set #tick_div lobby_sys 0
 team add lobby_safe
 team modify lobby_safe friendlyFire false
@@ -1074,6 +1161,7 @@ EOF
     # Se a Safe Zone foi desligada no .env, restaura jogadores que ainda estavam protegidos
     echo "execute as @a[tag=lobby_was_survival] run function ${NS}:protect_leave"
     echo "execute as @a[tag=lobby_in_team] run function ${NS}:team_leave"
+    echo "tag @a[tag=lobby_was_in_zone] remove lobby_was_in_zone"
   fi
 } > "${FN_DIR}/tick.mcfunction"
 
