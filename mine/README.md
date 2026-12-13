@@ -15,7 +15,7 @@ O servidor roda a imagem [`itzg/minecraft-server`](https://github.com/itzg/docke
 |---|---|---|
 | **Da imagem** | `TYPE`, `VERSION`, `MEMORY`, `DIFFICULTY`, `ENABLE_RCON`, `ENABLE_AUTOPAUSE`, `STOP_SERVER_ANNOUNCE_DELAY` | Documentação da imagem |
 | **Da imagem, ajustada ★** | `STOP_SERVER_DELAY_COMMAND`, `STOP_DURATION`, `PRE_START_SCRIPT` | [Seção abaixo](#variáveis-da-imagem-ajustadas-) |
-| **Criada neste projeto ★** | `AVISO_*`, `BOASVINDAS_*` | [Seção abaixo](#variáveis-criadas-neste-projeto-) |
+| **Criada neste projeto ★** | `AVISO_*`, `BOASVINDAS_*`, `LOBBY_*` | [Seção abaixo](#variáveis-criadas-neste-projeto-) |
 
 ## Estrutura de arquivos
 
@@ -25,9 +25,13 @@ mine/
 ├── .env.example           # modelo de configuração (versionado)
 ├── .env                   # configuração real da sua instância (não versionado)
 ├── scripts/               # ★ geradores dos datapacks
-│   ├── pre-start.sh       #   roda os dois geradores (PRE_START_SCRIPT)
+│   ├── pre-start.sh       #   roda os geradores (PRE_START_SCRIPT)
 │   ├── gen-aviso.sh       #   gera o datapack "aviso"
-│   └── gen-boasvindas.sh  #   gera o datapack "boasvindas"
+│   ├── gen-boasvindas.sh  #   gera o datapack "boasvindas"
+│   ├── gen-lobby.sh       #   gera o datapack de worldgen "lobby"
+│   ├── prepare-lobby-nbt.jar  # executável Java (JRE) que pré-processa o .nbt e extrai a versão do jar
+│   └── prepare-lobby-nbt.java # código-fonte do utilitário acima
+├── template/              # ★ arquivos .nbt de estrutura (montado em /template:ro)
 ├── public/img/icon.png    # ícone do servidor
 └── data/                  # mundo, logs e arquivos do servidor (não versionado)
 ```
@@ -131,6 +135,25 @@ Não existem na imagem. São lidas pelos scripts de [`scripts/`](scripts/) e vir
 | `BOASVINDAS_COLOR_SUBTITULO` | `aqua` | Cor do subtítulo. |
 | `BOASVINDAS_SOUND` | `minecraft:entity.player.levelup` | Som da primeira vez. |
 
+### Lobby no spawn (worldgen) — `gen-lobby.sh`
+
+Gera um datapack de *worldgen* antes da criação do mundo que molda o relevo circularmente ao redor de `(0, 0)` (garantindo terra firme acima do nível do mar e transição suave sem paredes para cima ou para baixo) e encaixa a construção `.nbt` no nível exato do solo no spawn.
+
+| Variável | Padrão | Descrição |
+|---|---|---|
+| `LOBBY_ATIVO` | `true` | `false` remove o datapack do lobby. |
+| `LOBBY_NBT_SOURCE` | `/template/testess.nbt` | Caminho do `.nbt` de origem dentro do container. |
+| `LOBBY_NAMESPACE` | `lobby` | Namespace e pasta do datapack gerado. |
+| `LOBBY_FLAT_RADIUS` | *(automático)* | Raio do platô plano ao redor de `(0, 0)` (padrão: raio da construção + 1). |
+| `LOBBY_BLEND_RADIUS` | `85` | Raio final da rampa suave de mescla com o terreno natural. |
+| `LOBBY_MIN_Y` | `68` | Altitude mínima do piso (acima de `sea_level = 63` e de cânions para nunca ficar na água). |
+| `LOBBY_MAX_Y` | `120` | Altitude máxima do piso. |
+| `LOBBY_CLEAR_HEIGHT` | `36` | Altura de ar livre dentro do perímetro da construção (evita copas de árvores). |
+| `LOBBY_FOUNDATION_DEPTH` | `8` | Camadas de fundação sólida (terra + pedra) sob o piso contra cavernas. |
+| `LOBBY_SAFEZONE_ATIVO` | `true` | Ativa a Safe Zone circular no lobby (sem dano, sem fome, sem mobs hostis e modo aventura para não-admins). |
+| `LOBBY_SAFEZONE_RADIUS` | *(automático)* | Raio da Safe Zone a partir do centro (padrão: raio da construção + 1). |
+| `LOBBY_ADMINS` | *(vazio)* | Nicks extras liberados para quebrar/colocar blocos na Safe Zone (além de `OPS`, `ops.json` e `/tag <nick> add lobby_admin`). |
+
 ## Variáveis da imagem ajustadas ★
 
 São variáveis **da imagem** que este projeto ativou ou alterou. No `.env.example` elas têm o comentário `# ★ ajustado:`.
@@ -145,9 +168,10 @@ São variáveis **da imagem** que este projeto ativou ou alterou. No `.env.examp
 
 | Script | Papel |
 |---|---|
-| `pre-start.sh` | Roda os dois geradores, um de cada vez. Se um falhar, o outro continua. |
+| `pre-start.sh` | Roda os geradores, um de cada vez. Se um falhar, os outros continuam. |
 | `gen-aviso.sh` | Gera só o datapack `aviso`. Também tem o decisor que dá prioridade ao fechamento. |
 | `gen-boasvindas.sh` | Gera só o datapack `boasvindas`. |
+| `gen-lobby.sh` | Gera o datapack de worldgen `lobby` (com apoio de `prepare-lobby-nbt.java`). |
 
 Cada script escreve só na sua pasta e troca o datapack inteiro de uma vez, então um não sobrescreve o outro. Para mudar **textos e cores**, edite o `.env`. Para mudar o **formato** das mensagens (por exemplo, tirar o negrito ou o som), edite o bloco de comandos dentro do script correspondente.
 

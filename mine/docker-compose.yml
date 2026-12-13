@@ -14,3 +14,4 @@ services:
       - ./data:/data
       - ./public/:/public
       - ./scripts/:/scripts:ro
+      - ./template/:/template:ro

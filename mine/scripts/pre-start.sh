@@ -4,6 +4,6 @@
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-for s in gen-aviso.sh gen-boasvindas.sh; do
+for s in gen-aviso.sh gen-boasvindas.sh gen-lobby.sh; do
   bash "$DIR/$s" || echo "[pre-start] $s falhou (código $?)"
 done
