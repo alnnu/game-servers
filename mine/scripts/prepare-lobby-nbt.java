@@ -1,7 +1,10 @@
 import java.io.*;
+import java.lang.reflect.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.*;
 import java.util.regex.*;
 import java.util.zip.*;
 
@@ -360,6 +363,242 @@ class PrepareLobbyNbt {
         }
     }
 
+    static Path findLatestFile(Path dir, int maxDepth, String prefix, String suffix) throws IOException {
+        if (!Files.isDirectory(dir)) return null;
+        try (var stream = Files.walk(dir, maxDepth)) {
+            return stream
+                .filter(p -> Files.isRegularFile(p)
+                    && p.getFileName().toString().startsWith(prefix)
+                    && p.getFileName().toString().endsWith(suffix))
+                .max(Comparator.comparingLong(p -> {
+                    try { return Files.getLastModifiedTime(p).toMillis(); } catch (IOException e) { return 0L; }
+                }))
+                .orElse(null);
+        }
+    }
+
+    static String formatParamJson(float min, float max) {
+        if (Float.compare(min, max) == 0) {
+            return String.format(Locale.ROOT, "%.4f", min).replaceAll("(\\.\\d*?[1-9])0+$", "$1").replaceAll("\\.0+$", ".0");
+        }
+        String a = String.format(Locale.ROOT, "%.4f", min).replaceAll("(\\.\\d*?[1-9])0+$", "$1").replaceAll("\\.0+$", ".0");
+        String b = String.format(Locale.ROOT, "%.4f", max).replaceAll("(\\.\\d*?[1-9])0+$", "$1").replaceAll("\\.0+$", ".0");
+        return "[" + a + "," + b + "]";
+    }
+
+    static String readZipEntryString(Path jarPath, String entryName) throws IOException {
+        try (ZipFile zf = new ZipFile(jarPath.toFile())) {
+            ZipEntry e = zf.getEntry(entryName);
+            if (e == null) return null;
+            return new String(zf.getInputStream(e).readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    static void runBuildClearingBiome(Path dataDir, String biomeId, Path outBiome, Path outWorldPreset, boolean disableMonsters) throws Exception {
+        Path serverJar = findLatestFile(dataDir.resolve("versions"), 3, "server-", ".jar");
+        Path librariesDir = dataDir.resolve("libraries");
+        Path bundlerJar = findLatestFile(dataDir, 1, "minecraft_server.", ".jar");
+
+        Path tempLibDir = null;
+        List<URL> classpathUrls = new ArrayList<>();
+        try {
+            if (serverJar != null && Files.isDirectory(librariesDir)) {
+                classpathUrls.add(serverJar.toUri().toURL());
+                try (var stream = Files.walk(librariesDir)) {
+                    stream.filter(p -> Files.isRegularFile(p) && p.getFileName().toString().endsWith(".jar"))
+                        .forEach(p -> {
+                            try { classpathUrls.add(p.toUri().toURL()); } catch (MalformedURLException ignored) {}
+                        });
+                }
+            } else if (bundlerJar != null) {
+                tempLibDir = Files.createTempDirectory("lobby-mc-libs-");
+                try (ZipFile zf = new ZipFile(bundlerJar.toFile())) {
+                    Enumeration<? extends ZipEntry> en = zf.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry e = en.nextElement();
+                        String n = e.getName();
+                        if ((n.startsWith("META-INF/versions/") && n.endsWith(".jar"))
+                            || (n.startsWith("META-INF/libraries/") && n.endsWith(".jar"))) {
+                            Path extracted = tempLibDir.resolve(n.replace('/', '_'));
+                            try (InputStream is = zf.getInputStream(e)) {
+                                Files.copy(is, extracted);
+                            }
+                            if (n.startsWith("META-INF/versions/")) {
+                                serverJar = extracted;
+                            }
+                            classpathUrls.add(extracted.toUri().toURL());
+                        }
+                    }
+                }
+            }
+
+            if (serverJar == null) {
+                System.out.println("CLEARING_BIOME_READY=false");
+                return;
+            }
+
+            String plainsJsonStr = readZipEntryString(serverJar, "data/minecraft/worldgen/biome/plains.json");
+            String normalPresetStr = readZipEntryString(serverJar, "data/minecraft/worldgen/world_preset/normal.json");
+            if (plainsJsonStr == null || normalPresetStr == null) {
+                System.out.println("CLEARING_BIOME_READY=false");
+                return;
+            }
+
+            try (URLClassLoader cl = new URLClassLoader(classpathUrls.toArray(new URL[0]), PrepareLobbyNbt.class.getClassLoader())) {
+                // 1. Usa Gson do próprio servidor para clonar e limpar plains.json -> spawn_clearing.json
+                Class<?> jsonParserCls = cl.loadClass("com.google.gson.JsonParser");
+                Class<?> jsonElementCls = cl.loadClass("com.google.gson.JsonElement");
+                Class<?> jsonObjectCls = cl.loadClass("com.google.gson.JsonObject");
+                Class<?> jsonArrayCls = cl.loadClass("com.google.gson.JsonArray");
+                Method parseString = jsonParserCls.getMethod("parseString", String.class);
+                Method getAsJsonObject = jsonElementCls.getMethod("getAsJsonObject");
+                Method getAsJsonArray = jsonElementCls.getMethod("getAsJsonArray");
+                Method objHas = jsonObjectCls.getMethod("has", String.class);
+                Method objGet = jsonObjectCls.getMethod("get", String.class);
+                Method objAdd = jsonObjectCls.getMethod("add", String.class, jsonElementCls);
+                Method arrSize = jsonArrayCls.getMethod("size");
+                Method arrSet = jsonArrayCls.getMethod("set", int.class, jsonElementCls);
+
+                Object plainsObj = getAsJsonObject.invoke(parseString.invoke(null, plainsJsonStr));
+                // Remove carvers (cavernas/cânions de superfície na clareira)
+                objAdd.invoke(plainsObj, "carvers", jsonArrayCls.getDeclaredConstructor().newInstance());
+
+                // Limpa lakes (1), monster_room (3), fluid_springs (8) e vegetal_decoration (9),
+                // mantendo minérios subterrâneos (6) intactos
+                if ((Boolean) objHas.invoke(plainsObj, "features")) {
+                    Object featuresArr = getAsJsonArray.invoke(objGet.invoke(plainsObj, "features"));
+                    int fLen = (Integer) arrSize.invoke(featuresArr);
+                    for (int stepIdx : new int[]{1, 3, 8, 9}) {
+                        if (stepIdx < fLen) {
+                            arrSet.invoke(featuresArr, stepIdx, jsonArrayCls.getDeclaredConstructor().newInstance());
+                        }
+                    }
+                }
+
+                // Desativa spawn natural de monstros no bioma se a Safe Zone estiver ativa
+                if (disableMonsters) {
+                    if ((Boolean) objHas.invoke(plainsObj, "attributes")) {
+                        Object attrs = getAsJsonObject.invoke(objGet.invoke(plainsObj, "attributes"));
+                        if ((Boolean) objHas.invoke(attrs, "minecraft:gameplay/natural_mob_spawns")) {
+                            Object mobSpawns = getAsJsonObject.invoke(objGet.invoke(attrs, "minecraft:gameplay/natural_mob_spawns"));
+                            if ((Boolean) objHas.invoke(mobSpawns, "argument")) {
+                                Object arg = getAsJsonObject.invoke(objGet.invoke(mobSpawns, "argument"));
+                                if ((Boolean) objHas.invoke(arg, "spawns_by_category")) {
+                                    Object cats = getAsJsonObject.invoke(objGet.invoke(arg, "spawns_by_category"));
+                                    objAdd.invoke(cats, "monster", jsonArrayCls.getDeclaredConstructor().newInstance());
+                                }
+                            }
+                        }
+                    }
+                    if ((Boolean) objHas.invoke(plainsObj, "spawners")) {
+                        Object spawners = getAsJsonObject.invoke(objGet.invoke(plainsObj, "spawners"));
+                        objAdd.invoke(spawners, "monster", jsonArrayCls.getDeclaredConstructor().newInstance());
+                    }
+                }
+
+                Files.createDirectories(outBiome.toAbsolutePath().getParent());
+                Files.writeString(outBiome, plainsObj.toString(), StandardCharsets.UTF_8);
+
+                // 2. Extrai todas as entradas vanilla do OverworldBiomeBuilder e anexa o bioma da clareira
+                Class<?> obbCls = cl.loadClass("net.minecraft.world.level.biome.OverworldBiomeBuilder");
+                Object obb = obbCls.getDeclaredConstructor().newInstance();
+                Method addBiomes = obbCls.getDeclaredMethod("addBiomes", Consumer.class);
+                addBiomes.setAccessible(true);
+
+                Class<?> climateCls = cl.loadClass("net.minecraft.world.level.biome.Climate");
+                Method unquantize = climateCls.getDeclaredMethod("unquantizeCoord", long.class);
+                unquantize.setAccessible(true);
+
+                StringBuilder biomesJson = new StringBuilder(1_500_000);
+                biomesJson.append("{\"type\":\"minecraft:multi_noise\",\"biomes\":[");
+                int[] count = {0};
+
+                Method pairFirst = null;
+                Method pairSecond = null;
+                Method keyId = null;
+                Method ptTemp = null, ptHum = null, ptCont = null, ptEro = null, ptDep = null, ptWeird = null, ptOff = null;
+                Method pMin = null, pMax = null;
+
+                final Method[] mCache = new Method[12];
+                Consumer<Object> consumer = pair -> {
+                    try {
+                        if (mCache[0] == null) {
+                            mCache[0] = pair.getClass().getMethod("getFirst");
+                            mCache[1] = pair.getClass().getMethod("getSecond");
+                            Object pt0 = mCache[0].invoke(pair);
+                            Object key0 = mCache[1].invoke(pair);
+                            try {
+                                mCache[2] = key0.getClass().getMethod("identifier");
+                            } catch (NoSuchMethodException e) {
+                                mCache[2] = key0.getClass().getMethod("location");
+                            }
+                            mCache[3] = pt0.getClass().getMethod("temperature");
+                            mCache[4] = pt0.getClass().getMethod("humidity");
+                            mCache[5] = pt0.getClass().getMethod("continentalness");
+                            mCache[6] = pt0.getClass().getMethod("erosion");
+                            mCache[7] = pt0.getClass().getMethod("depth");
+                            mCache[8] = pt0.getClass().getMethod("weirdness");
+                            mCache[9] = pt0.getClass().getMethod("offset");
+                            Object p0 = mCache[3].invoke(pt0);
+                            mCache[10] = p0.getClass().getMethod("min");
+                            mCache[11] = p0.getClass().getMethod("max");
+                        }
+                        Object pt = mCache[0].invoke(pair);
+                        Object key = mCache[1].invoke(pair);
+                        String bName = mCache[2].invoke(key).toString();
+
+                        if (count[0] > 0) biomesJson.append(',');
+                        count[0]++;
+
+                        biomesJson.append("{\"biome\":\"").append(bName).append("\",\"parameters\":{");
+                        String[] pNames = {"temperature", "humidity", "continentalness", "erosion", "depth", "weirdness"};
+                        for (int i = 0; i < 6; i++) {
+                            Object par = mCache[3 + i].invoke(pt);
+                            float fMin = (Float) unquantize.invoke(null, (Long) mCache[10].invoke(par));
+                            float fMax = (Float) unquantize.invoke(null, (Long) mCache[11].invoke(par));
+                            biomesJson.append('"').append(pNames[i]).append("\":").append(formatParamJson(fMin, fMax)).append(',');
+                        }
+                        float fOff = (Float) unquantize.invoke(null, (Long) mCache[9].invoke(pt));
+                        biomesJson.append("\"offset\":").append(formatParamJson(fOff, fOff)).append("}}");
+                    } catch (Exception ex) {
+                        throw new RuntimeException(ex);
+                    }
+                };
+                addBiomes.invoke(obb, consumer);
+
+                // Anexa o bioma dedicado da clareira em humidity=[-2.0, -1.7] (inalcançável fora do spawn)
+                if (count[0] > 0) biomesJson.append(',');
+                biomesJson.append("{\"biome\":\"").append(biomeId).append("\",\"parameters\":{")
+                    .append("\"temperature\":[-1.5,1.5],")
+                    .append("\"humidity\":[-2.0,-1.7],")
+                    .append("\"continentalness\":[-1.5,1.5],")
+                    .append("\"erosion\":[-1.5,1.5],")
+                    .append("\"depth\":[-1.5,1.5],")
+                    .append("\"weirdness\":[-1.5,1.5],")
+                    .append("\"offset\":0.0}}]}");
+
+                Object presetObj = getAsJsonObject.invoke(parseString.invoke(null, normalPresetStr));
+                Object dims = getAsJsonObject.invoke(objGet.invoke(presetObj, "dimensions"));
+                Object overworld = getAsJsonObject.invoke(objGet.invoke(dims, "minecraft:overworld"));
+                Object generator = getAsJsonObject.invoke(objGet.invoke(overworld, "generator"));
+                Object newBiomeSource = parseString.invoke(null, biomesJson.toString());
+                objAdd.invoke(generator, "biome_source", newBiomeSource);
+
+                Files.createDirectories(outWorldPreset.toAbsolutePath().getParent());
+                Files.writeString(outWorldPreset, presetObj.toString(), StandardCharsets.UTF_8);
+
+                System.out.println("BIOME_ENTRIES=" + (count[0] + 1));
+                System.out.println("CLEARING_BIOME_READY=true");
+            }
+        } finally {
+            if (tempLibDir != null) {
+                try (var s = Files.walk(tempLibDir)) {
+                    s.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         if (args.length >= 3 && "--extract-vanilla".equals(args[0])) {
             runExtractVanilla(Path.of(args[1]), Path.of(args[2]));
@@ -367,6 +606,16 @@ class PrepareLobbyNbt {
         }
         if (args.length >= 2 && "--read-ops".equals(args[0])) {
             runReadOps(Path.of(args[1]));
+            return;
+        }
+        if (args.length >= 6 && "--build-clearing-biome".equals(args[0])) {
+            runBuildClearingBiome(
+                Path.of(args[1]),
+                args[2],
+                Path.of(args[3]),
+                Path.of(args[4]),
+                "true".equalsIgnoreCase(args[5])
+            );
             return;
         }
         if (args.length < 3) {

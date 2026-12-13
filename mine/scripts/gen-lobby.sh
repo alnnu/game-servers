@@ -34,7 +34,7 @@ DATA_DIR="${DATA_DIR:-/data}"
 WORLD_DIR="${WORLD_DIR:-${DATA_DIR}/${LEVEL:-world}}"
 NS="${LOBBY_NAMESPACE:-${NAMESPACE:-lobby}}"
 LOBBY_FLAT_RADIUS="${LOBBY_FLAT_RADIUS:-}"
-LOBBY_BLEND_RADIUS="${LOBBY_BLEND_RADIUS:-85}"
+LOBBY_BLEND_RADIUS="${LOBBY_BLEND_RADIUS:-60}"
 LOBBY_MIN_Y="${LOBBY_MIN_Y:-68}"
 LOBBY_MAX_Y="${LOBBY_MAX_Y:-120}"
 LOBBY_CLEAR_HEIGHT="${LOBBY_CLEAR_HEIGHT:-36}"
@@ -73,10 +73,12 @@ DF_NS_DIR="${TMP_DIR}/data/${NS}/worldgen/density_function"
 DF_MC_DIR="${TMP_DIR}/data/minecraft/worldgen/density_function/overworld"
 FN_DIR="${TMP_DIR}/data/${NS}/function"
 MC_FN_TAGS="${TMP_DIR}/data/minecraft/tags/function"
-BLOCK_TAGS="${TMP_DIR}/data/${NS}/tags/block"
+MC_BIOME_TAGS="${TMP_DIR}/data/minecraft/tags/worldgen/biome"
 ENTITY_TAGS="${TMP_DIR}/data/${NS}/tags/entity_type"
 mkdir -p \
   "${TMP_DIR}/data/${NS}/structure" \
+  "${TMP_DIR}/data/${NS}/worldgen/biome" \
+  "${TMP_DIR}/data/minecraft/worldgen/world_preset" \
   "${DF_NS_DIR}" \
   "${DF_MC_DIR}" \
   "${TMP_DIR}/data/${NS}/worldgen/template_pool" \
@@ -84,7 +86,7 @@ mkdir -p \
   "${TMP_DIR}/data/${NS}/worldgen/structure_set" \
   "${FN_DIR}" \
   "${MC_FN_TAGS}" \
-  "${BLOCK_TAGS}" \
+  "${MC_BIOME_TAGS}" \
   "${ENTITY_TAGS}"
 
 # ==============================================================================
@@ -448,17 +450,51 @@ else
   FLAT_R="${LOBBY_FLAT_RADIUS}"
 fi
 BLEND_R="${LOBBY_BLEND_RADIUS}"
-if [ "${BLEND_R}" -le $((FLAT_R + 16)) ]; then
-  BLEND_R=$((FLAT_R + 32))
+if [ "${BLEND_R}" -le $((FLAT_R + 12)) ]; then
+  BLEND_R=$((FLAT_R + 24))
 fi
-BIOME_FLAT_R=$((FLAT_R + 14))
-BIOME_BLEND_R=$((BLEND_R + 36))
+CLEARING_R=$((FLAT_R + 3))
+CLEARING_BLEND_R=$((CLEARING_R + 8))
+BIOME_FLAT_R=$((FLAT_R + 5))
+BIOME_BLEND_R=$((BLEND_R + 18))
 SAMPLE_R=$((FLAT_R + 1))
 
 if [ -z "${LOBBY_SAFEZONE_RADIUS}" ]; then
   SAFE_R=$((INNER_RADIUS + 1))
 else
   SAFE_R="${LOBBY_SAFEZONE_RADIUS}"
+fi
+
+# ==============================================================================
+# 2b. Bioma dedicado da clareira (sem árvores, folhas, lagos ou carvers)
+# ==============================================================================
+CLEARING_BIOME_READY="false"
+BIOME_ENTRIES="0"
+BIOME_OUT="$(run_helper --build-clearing-biome \
+  "${DATA_DIR}" \
+  "${NS}:spawn_clearing" \
+  "${TMP_DIR}/data/${NS}/worldgen/biome/spawn_clearing.json" \
+  "${TMP_DIR}/data/minecraft/worldgen/world_preset/normal.json" \
+  "${LOBBY_SAFEZONE_ATIVO}" || true)"
+
+while IFS='=' read -r k v; do
+  case "$k" in
+    CLEARING_BIOME_READY) CLEARING_BIOME_READY="$v" ;;
+    BIOME_ENTRIES) BIOME_ENTRIES="$v" ;;
+  esac
+done <<< "${BIOME_OUT}"
+
+if [ "${CLEARING_BIOME_READY}" = "true" ]; then
+  cat > "${MC_BIOME_TAGS}/is_overworld.json" <<EOF
+{
+  "replace": false,
+  "values": [
+    "${NS}:spawn_clearing"
+  ]
+}
+EOF
+else
+  rm -rf "${TMP_DIR}/data/${NS}/worldgen/biome" "${TMP_DIR}/data/minecraft/worldgen/world_preset" "${MC_BIOME_TAGS}"
 fi
 
 # ==============================================================================
@@ -578,10 +614,64 @@ cat > "${DF_MC_DIR}/temperature.json" <<EOF
 }
 EOF
 
-# Abre uma clareira natural de bioma aberto no entorno de (0, 0) (plains, snowy_plains,
-# savanna ou desert conforme a temperatura da seed — sem floresta, sem leaf_litter e sem
-# copas invadindo a construção), retomando 100% a vegetação natural da seed fora do raio
-cat > "${DF_MC_DIR}/vegetation.json" <<EOF
+# Curva S para o bioma dedicado da clareira (0 em r <= CLEARING_R, 1 em r >= CLEARING_BLEND_R)
+cat > "${DF_NS_DIR}/clearing_alpha.json" <<EOF
+{
+  "type": "minecraft:cache",
+  "input": {
+    "type": "minecraft:spline",
+    "spline": {
+      "coordinate": "${NS}:dist_2d",
+      "points": [
+        { "location": ${CLEARING_R}.0, "value": 0.0, "derivative": 0.0 },
+        { "location": ${CLEARING_BLEND_R}.0, "value": 1.0, "derivative": 0.0 }
+      ]
+    }
+  }
+}
+EOF
+
+# Direciona a superfície (y >= 40) dentro de CLEARING_R para o bioma dedicado
+# ${NS}:spawn_clearing (humidity=-1.85 — zero árvores, folhas, lagos ou carvers)
+# mantendo y < 40 (incluindo y=0 do NoiseSpawnFinder) em [-0.95, 0.95] para fitness=0.
+if [ "${CLEARING_BIOME_READY}" = "true" ]; then
+  cat > "${DF_MC_DIR}/vegetation.json" <<EOF
+{
+  "type": "minecraft:range_choice",
+  "input": "minecraft:y",
+  "min_inclusive": 40.0,
+  "max_exclusive": 4096.0,
+  "when_in_range": {
+    "type": "minecraft:lerp",
+    "alpha": "${NS}:clearing_alpha",
+    "first": -1.85,
+    "second": {
+      "type": "minecraft:lerp",
+      "alpha": "${NS}:biome_alpha",
+      "first": {
+        "type": "minecraft:clamp",
+        "input": "${NS}:raw_vegetation",
+        "min": -0.65,
+        "max": -0.45
+      },
+      "second": "${NS}:raw_vegetation"
+    }
+  },
+  "when_out_of_range": {
+    "type": "minecraft:lerp",
+    "alpha": "${NS}:biome_alpha",
+    "first": {
+      "type": "minecraft:clamp",
+      "input": "${NS}:raw_vegetation",
+      "min": -0.95,
+      "max": 0.95
+    },
+    "second": "${NS}:raw_vegetation"
+  }
+}
+EOF
+else
+  cat > "${DF_MC_DIR}/vegetation.json" <<EOF
 {
   "type": "minecraft:cache",
   "input": {
@@ -597,6 +687,7 @@ cat > "${DF_MC_DIR}/vegetation.json" <<EOF
   }
 }
 EOF
+fi
 
 # Suaviza a erosão no entorno imediato de (0, 0) (relevo suave de planície/clareira)
 # e retoma 100% as montanhas/vales originais da seed fora do raio
@@ -836,21 +927,8 @@ cat > "${TMP_DIR}/data/${NS}/worldgen/structure_set/${NS}.json" <<EOF
 EOF
 
 # ==============================================================================
-# 6. Tags e Funções: limpeza única de folhagem + Safe Zone
+# 6. Tags e Funções: Safe Zone
 # ==============================================================================
-cat > "${BLOCK_TAGS}/foliage_cleanup.json" <<'EOF'
-{
-  "replace": false,
-  "values": [
-    "#minecraft:leaves",
-    "#minecraft:logs",
-    "minecraft:vine",
-    "minecraft:bamboo",
-    { "id": "minecraft:leaf_litter", "required": false }
-  ]
-}
-EOF
-
 cat > "${ENTITY_TAGS}/hostile_mobs.json" <<'EOF'
 {
   "replace": false,
@@ -938,18 +1016,6 @@ cat > "${FN_DIR}/ensure_center.mcfunction" <<EOF
 execute in minecraft:overworld unless entity @e[type=minecraft:marker,tag=lobby_center] run function ${NS}:find_beacon
 EOF
 
-# Limpeza única de eventuais folhas/galhos/leaf_litter do terreno sobre a praça na criação do mundo
-# (preserva 100% dos arbustos decorativos em y+0..y+2 e nunca volta a rodar após #cleaned = 1)
-cat > "${FN_DIR}/cleanup_once.mcfunction" <<EOF
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-15 ~3 ~-15 ~15 ~34 ~15 minecraft:air replace #${NS}:foliage_cleanup
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-20 ~3 ~-10 ~20 ~34 ~10 minecraft:air replace #${NS}:foliage_cleanup
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-10 ~3 ~-20 ~10 ~34 ~20 minecraft:air replace #${NS}:foliage_cleanup
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-15 ~0 ~-15 ~15 ~0 ~15 minecraft:air replace minecraft:leaf_litter
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-20 ~0 ~-10 ~20 ~0 ~10 minecraft:air replace minecraft:leaf_litter
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run fill ~-10 ~0 ~-20 ~10 ~0 ~20 minecraft:air replace minecraft:leaf_litter
-execute if loaded ~-20 ~ ~-20 if loaded ~20 ~ ~20 run scoreboard players set #cleaned lobby_sys 1
-EOF
-
 cat > "${FN_DIR}/protect_enter.mcfunction" <<'EOF'
 tag @s add lobby_was_survival
 gamemode adventure @s
@@ -992,7 +1058,6 @@ EOF
 
 cat > "${FN_DIR}/load.mcfunction" <<EOF
 scoreboard objectives add lobby_sys dummy
-scoreboard players add #cleaned lobby_sys 0
 scoreboard players set #tick_div lobby_sys 0
 team add lobby_safe
 team modify lobby_safe friendlyFire false
@@ -1003,7 +1068,6 @@ EOF
   echo "scoreboard players add #tick_div lobby_sys 1"
   echo "execute if score #tick_div lobby_sys matches 4.. run scoreboard players set #tick_div lobby_sys 0"
   echo "execute if score #tick_div lobby_sys matches 0 run function ${NS}:ensure_center"
-  echo "execute if score #tick_div lobby_sys matches 0 unless score #cleaned lobby_sys matches 1 in minecraft:overworld as @e[type=minecraft:marker,tag=lobby_center,limit=1] at @s run function ${NS}:cleanup_once"
   if [ "${LOBBY_SAFEZONE_ATIVO,,}" = "true" ]; then
     echo "execute if score #tick_div lobby_sys matches 0 run function ${NS}:safezone_tick"
   else
@@ -1025,4 +1089,4 @@ mv "${TMP_DIR}" "${DATAPACK_DIR}"
 trap - EXIT
 chmod -R a+rX "${DATAPACK_DIR}"
 
-echo "[${NS}] Datapack gerado em ${DATAPACK_DIR} (pack_format=${PACK_FORMAT}, flat_r=${FLAT_R}, blend_r=${BLEND_R}, safe_r=${SAFE_R}, safezone=${LOBBY_SAFEZONE_ATIVO}, admins=${#ADMIN_LIST[@]}, min_y=${LOBBY_MIN_Y}, max_y=${LOBBY_MAX_Y}, recortadas=${TRIMMED_COLUMNS} cols, âncora=${ANCHOR_FINAL_STATE})"
+echo "[${NS}] Datapack gerado em ${DATAPACK_DIR} (pack_format=${PACK_FORMAT}, flat_r=${FLAT_R}, blend_r=${BLEND_R}, clearing_biome=${CLEARING_BIOME_READY}[${BIOME_ENTRIES}], safe_r=${SAFE_R}, safezone=${LOBBY_SAFEZONE_ATIVO}, admins=${#ADMIN_LIST[@]}, min_y=${LOBBY_MIN_Y}, max_y=${LOBBY_MAX_Y}, recortadas=${TRIMMED_COLUMNS} cols, âncora=${ANCHOR_FINAL_STATE})"

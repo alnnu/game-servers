@@ -137,7 +137,10 @@ Não existem na imagem. São lidas pelos scripts de [`scripts/`](scripts/) e vir
 
 ### Lobby no spawn (worldgen) — `gen-lobby.sh`
 
-Gera um datapack de *worldgen* antes da criação do mundo que molda o relevo circularmente ao redor de `(0, 0)` (garantindo terra firme acima do nível do mar e transição suave sem paredes para cima ou para baixo) e encaixa a construção `.nbt` no nível exato do solo no spawn.
+Gera um datapack de *worldgen* antes da criação do mundo que:
+- cria um **bioma dedicado** (`lobby:spawn_clearing`, clonado do `plains` da versão instalada e injetado no Overworld) ao redor de `(0, 0)` **sem árvores, sem folhas/leaf_litter, sem lagos e sem cavernas de superfície**, mantendo 100% dos biomas vanilla fora da clareira;
+- molda o relevo circularmente antes da geração dos blocos (platô plano acima do nível do mar + rampa suave sem paredes para cima ou para baixo);
+- encaixa a construção `.nbt` no nível exato do solo no spawn e ativa a **Safe Zone** circular.
 
 | Variável | Padrão | Descrição |
 |---|---|---|
@@ -145,7 +148,7 @@ Gera um datapack de *worldgen* antes da criação do mundo que molda o relevo ci
 | `LOBBY_NBT_SOURCE` | `/template/testess.nbt` | Caminho do `.nbt` de origem dentro do container. |
 | `LOBBY_NAMESPACE` | `lobby` | Namespace e pasta do datapack gerado. |
 | `LOBBY_FLAT_RADIUS` | *(automático)* | Raio do platô plano ao redor de `(0, 0)` (padrão: raio da construção + 1). |
-| `LOBBY_BLEND_RADIUS` | `85` | Raio final da rampa suave de mescla com o terreno natural. |
+| `LOBBY_BLEND_RADIUS` | `60` | Raio final da rampa suave de mescla com o terreno natural. |
 | `LOBBY_MIN_Y` | `68` | Altitude mínima do piso (acima de `sea_level = 63` e de cânions para nunca ficar na água). |
 | `LOBBY_MAX_Y` | `120` | Altitude máxima do piso. |
 | `LOBBY_CLEAR_HEIGHT` | `36` | Altura de ar livre dentro do perímetro da construção (evita copas de árvores). |
